@@ -9,6 +9,7 @@
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
 #include <uacpi/event.h>
+#define NDEBUG
 #include <debug.h>
 
 #ifndef ACPI_DRIVER_INTERNAL
