@@ -8,6 +8,9 @@ nt_add_driver(acpi
               ${ACPI_HOST_SOURCES}
               acpi.rc)
 
+target_link_options(acpi PRIVATE "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/acpi.def")
+set_property(TARGET acpi APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/acpi.def")
+
 target_include_directories(acpi PRIVATE
                            "${CMAKE_SOURCE_DIR}/include"
                            "${CMAKE_SOURCE_DIR}/uacpi-host")

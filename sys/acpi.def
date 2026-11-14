@@ -1,0 +1,4 @@
+LIBRARY acpi.sys
+EXPORTS
+    RegisterOpRegionHandler
+    DeRegisterOpRegionHandler
