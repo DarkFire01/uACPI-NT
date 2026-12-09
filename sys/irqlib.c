@@ -825,7 +825,7 @@ UacpiNtApicFreeVectorRange(
     }
 }
 
-/* Find or allocate the message run keyed by owner, placement and count */
+/* Find or allocate the message run keyed by owner and placement */
 NTSTATUS
 NTAPI
 UacpiNtIrqLibResolveMessageVector(
@@ -855,8 +855,18 @@ UacpiNtIrqLibResolveMessageVector(
     for (Index = 0; Index < UACPINT_MAX_MESSAGE_RUNS; Index++)
     {
         Run = &UacpiNtMessageRuns[Index];
-        if (Run->Owner == Owner && Run->MessageGsiv == MessageGsiv && Run->Count == Count)
+
+        /* One placement is one run, a second run would count its messages twice */
+        if (Run->Owner == Owner && Run->MessageGsiv == MessageGsiv)
         {
+            if (Run->Count != Count)
+            {
+                DPRINT1("uACPI-NT: message GSIV 0x%lx asks for %lu vectors, keeping its run of %lu\n",
+                        MessageGsiv,
+                        Count,
+                        Run->Count);
+            }
+
             Base = Run->Base;
             break;
         }
@@ -1429,6 +1439,87 @@ UacpiNtIrqLibWriteConnectionData(
     ExFreePoolWithTag(NewData, UACPINT_POOL_TAG);
 
     return Status;
+}
+
+/**
+ * @brief
+ * Frees the arbiter placed message runs the arbiter no longer holds, so the
+ * connection data of an owner only lists its current messages.
+ *
+ * @param[in] IsPlaced
+ * Tells whether the arbiter still holds a message placement for an owner.
+ *
+ * @param[in] Context
+ * Passed to IsPlaced.
+ */
+VOID
+NTAPI
+UacpiNtIrqLibPruneMessageRuns(
+    _In_ PUACPINT_MESSAGE_PLACED_ROUTINE IsPlaced,
+    _In_opt_ PVOID Context)
+{
+    PVOID Owners[UACPINT_MAX_MESSAGE_RUNS];
+    PUACPINT_MESSAGE_RUN Run;
+    ULONG OwnerCount = 0;
+    ULONG MessageGsiv;
+    ULONG Count;
+    ULONG Index;
+    ULONG Slot;
+
+    ExAcquireFastMutex(&UacpiNtIrqLibLock);
+    for (Index = 0; Index < UACPINT_MAX_MESSAGE_RUNS; Index++)
+    {
+        Run = &UacpiNtMessageRuns[Index];
+
+        /* HAL placed and connected runs are freed through the HAL */
+        if (!Run->Owner || !Run->MessageGsiv || Run->Claimed)
+            continue;
+
+        if (IsPlaced(Context, Run->Owner, Run->MessageGsiv))
+            continue;
+
+        DPRINT("uACPI-NT: PDO %p released message GSIV 0x%lx, vectors 0x%lx x%lu freed\n",
+               Run->Owner,
+               Run->MessageGsiv,
+               Run->Base,
+               Run->Count);
+
+        for (Slot = 0; Slot < OwnerCount; Slot++)
+        {
+            if (Owners[Slot] == Run->Owner)
+                break;
+        }
+
+        if (Slot == OwnerCount)
+            Owners[OwnerCount++] = Run->Owner;
+
+        UacpiNtApicFreeVectorRange(Run->Base, Run->Count);
+        RtlZeroMemory(Run, sizeof(*Run));
+    }
+    ExReleaseFastMutex(&UacpiNtIrqLibLock);
+
+    /* An owner that keeps other runs still holds resources, so its PDO is alive */
+    for (Slot = 0; Slot < OwnerCount; Slot++)
+    {
+        MessageGsiv = 0;
+        Count = 0;
+
+        ExAcquireFastMutex(&UacpiNtIrqLibLock);
+        for (Index = 0; Index < UACPINT_MAX_MESSAGE_RUNS; Index++)
+        {
+            Run = &UacpiNtMessageRuns[Index];
+            if (Run->Owner == Owners[Slot] && Run->MessageGsiv && Run->Count)
+            {
+                MessageGsiv = Run->MessageGsiv;
+                Count = Run->Count;
+                break;
+            }
+        }
+        ExReleaseFastMutex(&UacpiNtIrqLibLock);
+
+        if (MessageGsiv)
+            UacpiNtWriteMessageConnectionData(Owners[Slot], MessageGsiv, Count);
+    }
 }
 
 static

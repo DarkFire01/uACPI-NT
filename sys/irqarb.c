@@ -1991,6 +1991,30 @@ UacpiNtConnectionDataRecord(
     Written->Length = Length;
 }
 
+static
+BOOLEAN
+NTAPI
+UacpiNtIrqMessagePlaced(
+    _In_ PVOID Context,
+    _In_ PVOID Owner,
+    _In_ ULONG MessageGsiv)
+{
+    PARBITER_INSTANCE Arbiter = Context;
+    RTL_RANGE_LIST_ITERATOR Iterator;
+    PRTL_RANGE Range;
+
+    if (!NT_SUCCESS(RtlGetFirstRange(Arbiter->Allocation, &Iterator, &Range)))
+        return FALSE;
+
+    do
+    {
+        if (Range->Owner == Owner && Range->Start == MessageGsiv)
+            return TRUE;
+    } while (NT_SUCCESS(RtlGetNextRange(&Iterator, &Range, TRUE)));
+
+    return FALSE;
+}
+
 /* After the library commit, write connection data for every new or moved placement */
 static
 NTSTATUS
@@ -2013,6 +2037,9 @@ UacpiNtIrqCommitAllocation(
     Status = ArbiterLibCommitAllocation(Arbiter);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* Messages of a released or moved placement must leave the connection data */
+    UacpiNtIrqLibPruneMessageRuns(UacpiNtIrqMessagePlaced, Arbiter);
 
     if (NT_SUCCESS(RtlGetFirstRange(Arbiter->Allocation, &Iterator, &Range)))
     {

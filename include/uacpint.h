@@ -841,6 +841,20 @@ UacpiNtIrqLibResolveMessageVector(
     _Out_ PKIRQL Irql,
     _Out_ PKAFFINITY Affinity);
 
+/* TRUE when the arbiter still holds MessageGsiv for Owner */
+typedef
+BOOLEAN
+(NTAPI *PUACPINT_MESSAGE_PLACED_ROUTINE)(
+    _In_ PVOID Context,
+    _In_ PVOID Owner,
+    _In_ ULONG MessageGsiv);
+
+VOID
+NTAPI
+UacpiNtIrqLibPruneMessageRuns(
+    _In_ PUACPINT_MESSAGE_PLACED_ROUTINE IsPlaced,
+    _In_opt_ PVOID Context);
+
 VOID
 NTAPI
 UacpiNtIrqLibNoteLevelGsiv(
