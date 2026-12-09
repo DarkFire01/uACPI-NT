@@ -271,19 +271,6 @@ UacpiNtSetVectorTarget(
 }
 
 static
-KAFFINITY
-NTAPI
-UacpiNtGetVectorTarget(
-    _In_ const INTERRUPT_VECTOR_DATA *VectorData)
-{
-#if (NTDDI_VERSION >= NTDDI_WIN7)
-    return VectorData->TargetProcessors.Mask;
-#else
-    return VectorData->TargetProcessors;
-#endif
-}
-
-static
 VOID
 NTAPI
 UacpiNtResolveKernelRoutines(VOID)
