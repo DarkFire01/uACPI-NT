@@ -683,6 +683,26 @@ UacpiNtLinkSlot(
     return NULL;
 }
 
+/* Lets a link that moves see the lines of links no device has routed through yet */
+static
+uacpi_iteration_decision
+UacpiNtLinkRegister(
+    _In_opt_ void *User,
+    _In_ uacpi_namespace_node *Node,
+    _In_ uacpi_u32 Depth)
+{
+    UNREFERENCED_PARAMETER(User);
+    UNREFERENCED_PARAMETER(Depth);
+
+    if (!UacpiNtLinkSlot(Node, TRUE))
+    {
+        DPRINT1("uACPI-NT: no room to track link %p\n", Node);
+        return UACPI_ITERATION_DECISION_BREAK;
+    }
+
+    return UACPI_ITERATION_DECISION_CONTINUE;
+}
+
 /* The IRQs of the first interrupt descriptor in the link's _PRS */
 static
 ULONG
@@ -2160,6 +2180,8 @@ UacpiNtIrqArbiterInitialize(
                     NULL,
                     Fdo->Shared.Self);
     }
+
+    uacpi_find_devices("PNP0C0F", UacpiNtLinkRegister, NULL);
 
     UacpiNtIrqArbReady = TRUE;
     UacpiNtMsiDiagArm();
