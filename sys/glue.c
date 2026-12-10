@@ -187,7 +187,10 @@ UacpiNtBringUpInterpreter(
     /* Handlers go in first, a GPE firing during install can deadlock */
     UacpiNtInstallEventHandlers(Fdo);
 
-    /* Wake GPEs are marked per device on WAIT_WAKE, not here */
+    /*
+     * Wake GPEs are marked per device on WAIT_WAKE, not here. A failure only costs the
+     * runtime GPE methods, the namespace still serves every device.
+     */
     UacpiStatus = uacpi_finalize_gpe_initialization();
     if (uacpi_unlikely_error(UacpiStatus))
     {
