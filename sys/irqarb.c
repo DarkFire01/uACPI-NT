@@ -84,6 +84,7 @@ typedef struct _UACPINT_IRQ_LINK
     uacpi_namespace_node *Node;
     ULONG                 HardwareGsiv;  ///< line in the hardware, NONE when unprogrammed
     ULONG                 PickedGsiv;    ///< line this transaction picked
+    BOOLEAN               Committed;     ///< a committed device routes through it
     BOOLEAN               Dumped;        ///< its _PRS choices were traced once
 } UACPINT_IRQ_LINK, *PUACPINT_IRQ_LINK;
 
@@ -123,6 +124,9 @@ static UACPINT_IRQ_LINK UacpiNtIrqLinks[UACPINT_IRQ_LINK_MAX];
 
 /* Bumped per placed range so links spread over their _PRS choices */
 static ULONG UacpiNtIrqLinkRotation;
+
+/* Boot line of the device whose route is being resolved, under the arbiter lock */
+static ULONG UacpiNtIrqLinkDeviceBootGsiv = (ULONG)-1;
 
 /* PCIDeviceExclusionMask, ISA lines PCI links may not use */
 static USHORT UacpiNtIrqPciExclusionMask;
@@ -672,9 +676,12 @@ UacpiNtLinkSlot(
             UacpiNtIrqLinks[Index].Node = Node;
             UacpiNtIrqLinks[Index].PickedGsiv = UACPINT_IRQ_LINK_NONE;
 
-            /* The firmware left the link on a line already, _CRS tells which */
-            if (!UacpiNtLinkCurrentGsiv(Node, 0, &UacpiNtIrqLinks[Index].HardwareGsiv))
+            /* _CRS tells the firmware line, a disabled link reads back as IRQ 0 */
+            if (!UacpiNtLinkCurrentGsiv(Node, 0, &UacpiNtIrqLinks[Index].HardwareGsiv) ||
+                UacpiNtIrqLinks[Index].HardwareGsiv == 0)
+            {
                 UacpiNtIrqLinks[Index].HardwareGsiv = UACPINT_IRQ_LINK_NONE;
+            }
 
             return &UacpiNtIrqLinks[Index];
         }
@@ -985,6 +992,27 @@ UacpiNtLinkDumpCandidates(
     }
 }
 
+static
+BOOLEAN
+NTAPI
+UacpiNtLinkOffers(
+    _In_ uacpi_namespace_node *Link,
+    _In_ ULONG Gsiv)
+{
+    ULONG Candidates[UACPINT_LINK_CANDIDATE_MAX];
+    ULONG Count;
+    ULONG Index;
+
+    Count = UacpiNtLinkCandidates(Link, Candidates, RTL_NUMBER_OF(Candidates));
+    for (Index = 0; Index < Count; Index++)
+    {
+        if (Candidates[Index] == Gsiv)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 /*
  * Pick the line this transaction wants the link on. Nothing reaches the
  * hardware here: the commit writes the pick with _SRS, a rollback drops it.
@@ -997,6 +1025,7 @@ UacpiNtIrqLinkDecide(
 {
     PUACPINT_IRQ_LINK Slot;
     ULONG Current;
+    ULONG Boot;
     ULONG Chosen = 0;
 
     Slot = UacpiNtLinkSlot(Node, TRUE);
@@ -1013,11 +1042,37 @@ UacpiNtIrqLinkDecide(
 
     Current = Slot->HardwareGsiv;
 
+    /* Devices already started on the link keep it where it is */
+    if (Slot->Committed && Current != UACPINT_IRQ_LINK_NONE)
+    {
+        Slot->PickedGsiv = Current;
+        *Gsiv = Current;
+        return TRUE;
+    }
+
     /*
-     * Firmware routed the links before boot and wrote the result into the
-     * interrupt line registers, so keep the current line. Links sharing it are
-     * fine, a link only moves when its line cannot carry it.
+     * The line firmware wrote into the device's interrupt line register comes
+     * before the link's own _CRS, which can disagree with where the device fires.
      */
+    Boot = UacpiNtIrqLinkDeviceBootGsiv;
+    if (Boot != UACPINT_IRQ_LINK_NONE &&
+        UacpiNtLinkOffers(Node, Boot) &&
+        UacpiNtLinkLineUsable(Boot, FALSE, Node))
+    {
+        if (Boot != Current)
+        {
+            DPRINT("uACPI-NT: link %p follows the device boot line, GSIV %d to %u\n",
+                   Node,
+                   (LONG)Current,
+                   Boot);
+        }
+
+        Slot->PickedGsiv = Boot;
+        *Gsiv = Boot;
+        return TRUE;
+    }
+
+    /* Then the line the firmware left the link on, if it can carry it */
     if (Current != UACPINT_IRQ_LINK_NONE && UacpiNtLinkLineUsable(Current, FALSE, Node))
     {
         Slot->PickedGsiv = Current;
@@ -1071,12 +1126,12 @@ UacpiNtIrqLinksWriteState(VOID)
     for (Index = 0; Index < UACPINT_IRQ_LINK_MAX; Index++)
     {
         Slot = &UacpiNtIrqLinks[Index];
-        if (!Slot->Node ||
-            Slot->PickedGsiv == UACPINT_IRQ_LINK_NONE ||
-            Slot->PickedGsiv == Slot->HardwareGsiv)
-        {
+        if (!Slot->Node || Slot->PickedGsiv == UACPINT_IRQ_LINK_NONE)
             continue;
-        }
+
+        Slot->Committed = TRUE;
+        if (Slot->PickedGsiv == Slot->HardwareGsiv)
+            continue;
 
         if (NT_SUCCESS(UacpiNtLinkProgram(Slot->Node, Slot->PickedGsiv)))
         {
@@ -1673,6 +1728,14 @@ UacpiNtIrqShareableRange(
     return (Range->Attributes & UACPINT_RANGE_LEVEL) && (Range->Flags & RTL_RANGE_SHARED);
 }
 
+static
+BOOLEAN
+NTAPI
+UacpiNtFindBootConfig(
+    _In_ PARBITER_INSTANCE Arbiter,
+    _In_ PARBITER_ALLOCATION_STATE State,
+    _Out_ PULONG Irq);
+
 /* Resolve the _PRT line once per entry. Boot reservations keep the firmware IRQ. */
 static
 NTSTATUS
@@ -1682,9 +1745,8 @@ UacpiNtIrqPreprocessEntry(
     _Inout_ PARBITER_ALLOCATION_STATE State)
 {
     ULONG_PTR WorkSpace;
+    NTSTATUS Status;
     ULONG Gsiv;
-
-    UNREFERENCED_PARAMETER(Arbiter);
 
     if (!State->Entry || !State->Entry->PhysicalDeviceObject)
         return STATUS_SUCCESS;
@@ -1707,8 +1769,15 @@ UacpiNtIrqPreprocessEntry(
     if (UACPINT_WS_PRT(State->WorkSpace) != 0)
         return STATUS_SUCCESS;
 
+    /* A link no committed device holds yet goes where the device's boot line is */
+    if (!UacpiNtFindBootConfig(Arbiter, State, &UacpiNtIrqLinkDeviceBootGsiv))
+        UacpiNtIrqLinkDeviceBootGsiv = UACPINT_IRQ_LINK_NONE;
+
     WorkSpace = State->WorkSpace;
-    if (NT_SUCCESS(UacpiNtPrtResolveGsiv(State->Entry->PhysicalDeviceObject, &Gsiv)))
+    Status = UacpiNtPrtResolveGsiv(State->Entry->PhysicalDeviceObject, &Gsiv);
+    UacpiNtIrqLinkDeviceBootGsiv = UACPINT_IRQ_LINK_NONE;
+
+    if (NT_SUCCESS(Status))
     {
         UACPINT_WS_SET_PRT(WorkSpace, (ULONG_PTR)Gsiv + UACPINT_WS_PRT_BIAS);
         DPRINT("uACPI-NT: PDO %p routed to GSIV %u\n",
