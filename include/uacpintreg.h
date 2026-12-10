@@ -34,7 +34,7 @@ UacpiNtRegQueryUlong(
 
 BOOLEAN
 NTAPI
-UacpiNtRegQueryAnsiString(
+UacpiNtRegQueryAnsiStringForPnpId(
     _In_ HANDLE KeyHandle,
     _In_ PCWSTR ValueName,
     _Out_writes_z_(BufferSize) PCHAR Buffer,
