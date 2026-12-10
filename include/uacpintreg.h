@@ -30,7 +30,7 @@ NTAPI
 UacpiNtRegQueryUlong(
     _In_ HANDLE KeyHandle,
     _In_ PCWSTR ValueName,
-    _Inout_ PULONG Value);
+    _Out_ PULONG Value);
 
 BOOLEAN
 NTAPI
